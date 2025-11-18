@@ -10,22 +10,49 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ============================================================================
+// CORE ENTITIES
+// ============================================================================
+
 // Member model - represents community members
 model Member {
   id             String          @id @default(cuid())
   email          String          @unique
   name           String
+  username       String?         @unique
   avatarUrl      String?
   bio            String?
+  location       String?
+  website        String?
+  socialLinks    String?         @db.Text  // JSON object
   joinedAt       DateTime        @default(now())
+  lastActiveAt   DateTime?
+  status         MemberStatus    @default(ACTIVE)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
   // Relations
-  legacyProfile  LegacyProfile?
-  legacyItems    LegacyItem[]
+  legacyProfile        LegacyProfile?
+  legacyItems          LegacyItem[]          @relation("AuthorItems")
+  roles                MemberRole[]
+  comments             Comment[]
+  reactions            Reaction[]
+  endorsements         Endorsement[]         @relation("EndorsedBy")
+  receivedEndorsements Endorsement[]         @relation("EndorsedMember")
+  reviews              Review[]              @relation("ReviewAuthor")
+  receivedReviews      Review[]              @relation("ReviewedMember")
+  collaborations       Collaboration[]
+  activityLogs         ActivityLog[]
+  mentions             Mention[]             @relation("MentionedMember")
+  mentionedBy          Mention[]             @relation("MentionAuthor")
+  accessGrants         AccessGrant[]         @relation("GrantedBy")
+  receivedAccessGrants AccessGrant[]         @relation("GrantedTo")
+  snapshots            Snapshot[]
 
   @@index([email])
+  @@index([username])
+  @@index([status])
+  @@index([joinedAt])
   @@map("members")
 }
 
@@ -35,15 +62,21 @@ model LegacyProfile {
   memberId        String   @unique
   tagline         String?
   summaryMarkdown String?  @db.Text
+  highlightsJson  String?  @db.Text  // JSON array of key highlights
   visibility      Visibility @default(PRIVATE)
+  viewCount       Int      @default(0)
+  featured        Boolean  @default(false)
+  featuredAt      DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
   // Relations
   member          Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  snapshots       Snapshot[]
 
   @@index([memberId])
   @@index([visibility])
+  @@index([featured])
   @@map("legacy_profiles")
 }
 
@@ -52,22 +85,43 @@ model LegacyItem {
   id              String      @id @default(cuid())
   memberId        String
   title           String
+  slug            String      @unique
   type            ItemType
   bodyMarkdown    String      @db.Text
-  tagsJson        String?     @db.Text  // JSON array of tags
+  excerpt         String?     @db.Text
   sourceRefJson   String?     @db.Text  // JSON object for external references
   visibility      Visibility  @default(PRIVATE)
+  status          ItemStatus  @default(DRAFT)
+  publishedAt     DateTime?
+  viewCount       Int         @default(0)
+  featured        Boolean     @default(false)
+  featuredAt      DateTime?
+  templateId      String?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
   // Relations
-  member          Member      @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  member          Member      @relation("AuthorItems", fields: [memberId], references: [id], onDelete: Cascade)
+  template        Template?   @relation(fields: [templateId], references: [id], onDelete: SetNull)
   collectionItems HighlightCollectionItem[]
+  comments        Comment[]
+  reactions       Reaction[]
+  tags            ItemTag[]
+  categories      ItemCategory[]
+  endorsements    Endorsement[]
+  reviews         Review[]
+  collaborations  Collaboration[]
+  versions        Version[]
+  activityLogs    ActivityLog[]
 
   @@index([memberId])
+  @@index([slug])
   @@index([type])
   @@index([visibility])
+  @@index([status])
+  @@index([publishedAt])
   @@index([createdAt])
+  @@index([featured])
   @@map("legacy_items")
 }
 
@@ -76,17 +130,32 @@ model HighlightCollection {
   id                  String   @id @default(cuid())
   communityId         String?  // Optional: for multi-community support
   title               String
+  slug                String   @unique
   descriptionMarkdown String?  @db.Text
+  coverImageUrl       String?
   visibility          Visibility @default(COMMUNITY)
+  status              CollectionStatus @default(DRAFT)
+  publishedAt         DateTime?
+  viewCount           Int      @default(0)
+  featured            Boolean  @default(false)
+  featuredAt          DateTime?
+  season              String?  // e.g., "2024-Q1", "Year 1"
+  themeJson           String?  @db.Text  // JSON object for theme metadata
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
   // Relations
   items               HighlightCollectionItem[]
+  tags                CollectionTag[]
+  activityLogs        ActivityLog[]
 
   @@index([communityId])
+  @@index([slug])
   @@index([visibility])
+  @@index([status])
+  @@index([publishedAt])
   @@index([createdAt])
+  @@index([featured])
   @@map("highlight_collections")
 }
 
@@ -97,6 +166,7 @@ model HighlightCollectionItem {
   legacyItemId   String
   orderIndex     Int                @default(0)
   note           String?            // Optional curator note
+  nominatedBy    String?            // Member ID who nominated this item
   createdAt      DateTime           @default(now())
 
   // Relations
@@ -108,9 +178,407 @@ model HighlightCollectionItem {
   @@map("highlight_collection_items")
 }
 
-// Enums
+// ============================================================================
+// TAXONOMY & ORGANIZATION
+// ============================================================================
+
+// Tag - Proper tag entity for organizing content
+model Tag {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  color       String?  // Hex color for UI
+  icon        String?  // Icon identifier
+  useCount    Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  items       ItemTag[]
+  collections CollectionTag[]
+
+  @@index([slug])
+  @@index([useCount])
+  @@map("tags")
+}
+
+// ItemTag - Many-to-many relationship between items and tags
+model ItemTag {
+  id           String     @id @default(cuid())
+  legacyItemId String
+  tagId        String
+  createdAt    DateTime   @default(now())
+
+  // Relations
+  legacyItem   LegacyItem @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  tag          Tag        @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([legacyItemId, tagId])
+  @@index([tagId])
+  @@map("item_tags")
+}
+
+// CollectionTag - Many-to-many relationship between collections and tags
+model CollectionTag {
+  id           String              @id @default(cuid())
+  collectionId String
+  tagId        String
+  createdAt    DateTime            @default(now())
+
+  // Relations
+  collection   HighlightCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  tag          Tag                 @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, tagId])
+  @@index([tagId])
+  @@map("collection_tags")
+}
+
+// Category - Hierarchical categorization for legacy items
+model Category {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  parentId    String?
+  icon        String?
+  orderIndex  Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  parent      Category?       @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[]      @relation("CategoryHierarchy")
+  items       ItemCategory[]
+
+  @@index([slug])
+  @@index([parentId])
+  @@map("categories")
+}
+
+// ItemCategory - Many-to-many relationship between items and categories
+model ItemCategory {
+  id           String     @id @default(cuid())
+  legacyItemId String
+  categoryId   String
+  isPrimary    Boolean    @default(false)
+  createdAt    DateTime   @default(now())
+
+  // Relations
+  legacyItem   LegacyItem @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  category     Category   @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([legacyItemId, categoryId])
+  @@index([categoryId])
+  @@map("item_categories")
+}
+
+// Template - Reusable templates for legacy items
+model Template {
+  id              String   @id @default(cuid())
+  name            String
+  slug            String   @unique
+  description     String?
+  type            ItemType
+  templateContent String   @db.Text  // Markdown template with placeholders
+  promptsJson     String?  @db.Text  // JSON array of prompts/questions
+  tagsJson        String?  @db.Text  // JSON array of suggested tags
+  isPublic        Boolean  @default(true)
+  useCount        Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  items           LegacyItem[]
+
+  @@index([slug])
+  @@index([type])
+  @@map("templates")
+}
+
+// ============================================================================
+// ENGAGEMENT & INTERACTION
+// ============================================================================
+
+// Comment - Comments on legacy items
+model Comment {
+  id           String      @id @default(cuid())
+  legacyItemId String
+  authorId     String
+  parentId     String?     // For threaded comments
+  bodyMarkdown String      @db.Text
+  isEdited     Boolean     @default(false)
+  editedAt     DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  // Relations
+  legacyItem   LegacyItem  @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  author       Member      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parent       Comment?    @relation("CommentThread", fields: [parentId], references: [id], onDelete: Cascade)
+  replies      Comment[]   @relation("CommentThread")
+  reactions    Reaction[]
+  mentions     Mention[]
+
+  @@index([legacyItemId])
+  @@index([authorId])
+  @@index([parentId])
+  @@index([createdAt])
+  @@map("comments")
+}
+
+// Reaction - Emoji reactions on items and comments
+model Reaction {
+  id           String     @id @default(cuid())
+  emoji        String     // Unicode emoji
+  memberId     String
+  legacyItemId String?
+  commentId    String?
+  createdAt    DateTime   @default(now())
+
+  // Relations
+  member       Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  legacyItem   LegacyItem? @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  comment      Comment?   @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, legacyItemId, emoji])
+  @@unique([memberId, commentId, emoji])
+  @@index([legacyItemId])
+  @@index([commentId])
+  @@map("reactions")
+}
+
+// Mention - @-mentions in comments
+model Mention {
+  id         String   @id @default(cuid())
+  commentId  String
+  memberId   String   // Who was mentioned
+  authorId   String   // Who made the mention
+  read       Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  // Relations
+  comment    Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  member     Member   @relation("MentionedMember", fields: [memberId], references: [id], onDelete: Cascade)
+  author     Member   @relation("MentionAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([memberId])
+  @@index([read])
+  @@map("mentions")
+}
+
+// Endorsement - Formal endorsements from other members
+model Endorsement {
+  id           String     @id @default(cuid())
+  legacyItemId String
+  endorserId   String     // Who gave the endorsement
+  endorsedId   String     // Who is being endorsed (item author)
+  message      String?    @db.Text
+  relationship String?    // e.g., "mentor", "peer", "mentee"
+  createdAt    DateTime   @default(now())
+
+  // Relations
+  legacyItem   LegacyItem @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  endorser     Member     @relation("EndorsedBy", fields: [endorserId], references: [id], onDelete: Cascade)
+  endorsed     Member     @relation("EndorsedMember", fields: [endorsedId], references: [id], onDelete: Cascade)
+
+  @@unique([legacyItemId, endorserId])
+  @@index([endorsedId])
+  @@map("endorsements")
+}
+
+// ============================================================================
+// COLLABORATION & WORKFLOW
+// ============================================================================
+
+// Review - Peer reviews of legacy items
+model Review {
+  id           String       @id @default(cuid())
+  legacyItemId String
+  reviewerId   String
+  reviewedId   String       // Item author
+  status       ReviewStatus
+  rating       Int?         // 1-5 rating
+  feedback     String?      @db.Text
+  suggestionsJson String?   @db.Text  // JSON array of specific suggestions
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  // Relations
+  legacyItem   LegacyItem   @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  reviewer     Member       @relation("ReviewAuthor", fields: [reviewerId], references: [id], onDelete: Cascade)
+  reviewed     Member       @relation("ReviewedMember", fields: [reviewedId], references: [id], onDelete: Cascade)
+
+  @@index([legacyItemId])
+  @@index([reviewerId])
+  @@index([status])
+  @@map("reviews")
+}
+
+// Collaboration - Multi-author legacy items
+model Collaboration {
+  id             String              @id @default(cuid())
+  legacyItemId   String
+  collaboratorId String
+  role           CollaborationRole   @default(CONTRIBUTOR)
+  contribution   String?             @db.Text
+  status         CollaborationStatus @default(PENDING)
+  invitedAt      DateTime            @default(now())
+  acceptedAt     DateTime?
+  createdAt      DateTime            @default(now())
+
+  // Relations
+  legacyItem     LegacyItem          @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  collaborator   Member              @relation(fields: [collaboratorId], references: [id], onDelete: Cascade)
+
+  @@unique([legacyItemId, collaboratorId])
+  @@index([collaboratorId])
+  @@index([status])
+  @@map("collaborations")
+}
+
+// ============================================================================
+// HISTORY & AUDIT
+// ============================================================================
+
+// ActivityLog - Comprehensive audit trail
+model ActivityLog {
+  id           String              @id @default(cuid())
+  actorId      String?             // Who performed the action
+  action       ActivityAction
+  entityType   String              // e.g., "LegacyItem", "Collection"
+  entityId     String
+  legacyItemId String?
+  collectionId String?
+  metadataJson String?             @db.Text  // JSON object with action details
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime            @default(now())
+
+  // Relations
+  actor        Member?             @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  legacyItem   LegacyItem?         @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+  collection   HighlightCollection? @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  @@index([actorId])
+  @@index([action])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+// Version - Version history for legacy items
+model Version {
+  id              String     @id @default(cuid())
+  legacyItemId    String
+  versionNumber   Int
+  title           String
+  bodyMarkdown    String     @db.Text
+  changeNote      String?
+  createdBy       String     // Member ID
+  createdAt       DateTime   @default(now())
+
+  // Relations
+  legacyItem      LegacyItem @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+
+  @@unique([legacyItemId, versionNumber])
+  @@index([legacyItemId])
+  @@map("versions")
+}
+
+// Snapshot - Point-in-time snapshots of profiles
+model Snapshot {
+  id              String        @id @default(cuid())
+  memberId        String
+  profileId       String?
+  snapshotType    SnapshotType  @default(PROFILE)
+  title           String
+  dataJson        String        @db.Text  // Complete snapshot data
+  reason          String?
+  createdBy       String
+  createdAt       DateTime      @default(now())
+
+  // Relations
+  member          Member        @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  profile         LegacyProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
+
+  @@index([memberId])
+  @@index([snapshotType])
+  @@index([createdAt])
+  @@map("snapshots")
+}
+
+// ============================================================================
+// PERMISSIONS & ACCESS
+// ============================================================================
+
+// Role - Member roles
+model Role {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  slug        String       @unique
+  description String?
+  permissions String       @db.Text  // JSON array of permission strings
+  isSystem    Boolean      @default(false)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  // Relations
+  members     MemberRole[]
+
+  @@index([slug])
+  @@map("roles")
+}
+
+// MemberRole - Many-to-many relationship for member roles
+model MemberRole {
+  id         String   @id @default(cuid())
+  memberId   String
+  roleId     String
+  grantedBy  String?  // Member ID who granted this role
+  grantedAt  DateTime @default(now())
+  expiresAt  DateTime?
+
+  // Relations
+  member     Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  role       Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, roleId])
+  @@index([memberId])
+  @@index([roleId])
+  @@map("member_roles")
+}
+
+// AccessGrant - Time-bound access to private items
+model AccessGrant {
+  id           String     @id @default(cuid())
+  resourceType String     // e.g., "LegacyItem", "Collection"
+  resourceId   String
+  grantedToId  String     // Member ID who receives access
+  grantedById  String     // Member ID who granted access
+  permissions  String     @db.Text  // JSON array of granted permissions
+  reason       String?
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime   @default(now())
+
+  // Relations
+  grantedTo    Member     @relation("GrantedTo", fields: [grantedToId], references: [id], onDelete: Cascade)
+  grantedBy    Member     @relation("GrantedBy", fields: [grantedById], references: [id], onDelete: Cascade)
+
+  @@index([grantedToId])
+  @@index([resourceType, resourceId])
+  @@index([expiresAt])
+  @@map("access_grants")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
 enum Visibility {
-  PRIVATE    // Only visible to the member
+  PRIVATE    // Only visible to the member/owner
   COMMUNITY  // Visible to community members
   PUBLIC     // Publicly visible
 }
@@ -120,4 +588,67 @@ enum ItemType {
   ACHIEVEMENT // Achievement or milestone
   STORY       // Story or narrative
   ARTIFACT    // External artifact (link, document, etc.)
+}
+
+enum ItemStatus {
+  DRAFT       // Work in progress
+  IN_REVIEW   // Under peer review
+  PUBLISHED   // Published and visible
+  ARCHIVED    // Archived but not deleted
+}
+
+enum CollectionStatus {
+  DRAFT       // Being curated
+  PUBLISHED   // Published and visible
+  ARCHIVED    // Archived collection
+}
+
+enum MemberStatus {
+  ACTIVE      // Active member
+  INACTIVE    // Inactive but not removed
+  SUSPENDED   // Temporarily suspended
+  ARCHIVED    // Archived account
+}
+
+enum ReviewStatus {
+  PENDING     // Awaiting review
+  APPROVED    // Approved for publication
+  CHANGES_REQUESTED  // Needs changes
+  REJECTED    // Not approved
+}
+
+enum CollaborationRole {
+  LEAD        // Lead author
+  CONTRIBUTOR // Contributing author
+  REVIEWER    // Reviewer/editor
+}
+
+enum CollaborationStatus {
+  PENDING     // Invitation sent
+  ACCEPTED    // Collaboration accepted
+  DECLINED    // Collaboration declined
+  COMPLETED   // Collaboration completed
+}
+
+enum ActivityAction {
+  CREATED
+  UPDATED
+  DELETED
+  PUBLISHED
+  UNPUBLISHED
+  REVIEWED
+  APPROVED
+  REJECTED
+  COMMENTED
+  REACTED
+  ENDORSED
+  SHARED
+  VIEWED
+}
+
+enum SnapshotType {
+  PROFILE     // Profile snapshot
+  ACHIEVEMENT // Achievement milestone snapshot
+  ANNUAL      // Annual review snapshot
+  CUSTOM      // Custom snapshot
 }
