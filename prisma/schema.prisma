@@ -1,0 +1,123 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Member model - represents community members
+model Member {
+  id             String          @id @default(cuid())
+  email          String          @unique
+  name           String
+  avatarUrl      String?
+  bio            String?
+  joinedAt       DateTime        @default(now())
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  // Relations
+  legacyProfile  LegacyProfile?
+  legacyItems    LegacyItem[]
+
+  @@index([email])
+  @@map("members")
+}
+
+// LegacyProfile - A member's legacy profile summarizing their story
+model LegacyProfile {
+  id              String   @id @default(cuid())
+  memberId        String   @unique
+  tagline         String?
+  summaryMarkdown String?  @db.Text
+  visibility      Visibility @default(PRIVATE)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  member          Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([memberId])
+  @@index([visibility])
+  @@map("legacy_profiles")
+}
+
+// LegacyItem - Individual legacy items (testimonies, achievements, stories, artifacts)
+model LegacyItem {
+  id              String      @id @default(cuid())
+  memberId        String
+  title           String
+  type            ItemType
+  bodyMarkdown    String      @db.Text
+  tagsJson        String?     @db.Text  // JSON array of tags
+  sourceRefJson   String?     @db.Text  // JSON object for external references
+  visibility      Visibility  @default(PRIVATE)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  member          Member      @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  collectionItems HighlightCollectionItem[]
+
+  @@index([memberId])
+  @@index([type])
+  @@index([visibility])
+  @@index([createdAt])
+  @@map("legacy_items")
+}
+
+// HighlightCollection - Curated collections of legacy items
+model HighlightCollection {
+  id                  String   @id @default(cuid())
+  communityId         String?  // Optional: for multi-community support
+  title               String
+  descriptionMarkdown String?  @db.Text
+  visibility          Visibility @default(COMMUNITY)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  items               HighlightCollectionItem[]
+
+  @@index([communityId])
+  @@index([visibility])
+  @@index([createdAt])
+  @@map("highlight_collections")
+}
+
+// HighlightCollectionItem - Join table for collections and legacy items with ordering
+model HighlightCollectionItem {
+  id             String             @id @default(cuid())
+  collectionId   String
+  legacyItemId   String
+  orderIndex     Int                @default(0)
+  note           String?            // Optional curator note
+  createdAt      DateTime           @default(now())
+
+  // Relations
+  collection     HighlightCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  legacyItem     LegacyItem         @relation(fields: [legacyItemId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, legacyItemId])
+  @@index([collectionId, orderIndex])
+  @@map("highlight_collection_items")
+}
+
+// Enums
+enum Visibility {
+  PRIVATE    // Only visible to the member
+  COMMUNITY  // Visible to community members
+  PUBLIC     // Publicly visible
+}
+
+enum ItemType {
+  TESTIMONY   // Personal testimony
+  ACHIEVEMENT // Achievement or milestone
+  STORY       // Story or narrative
+  ARTIFACT    // External artifact (link, document, etc.)
+}
